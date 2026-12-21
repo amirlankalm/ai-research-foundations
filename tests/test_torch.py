@@ -72,6 +72,28 @@ def test_module_11_attention():
     assert weights[0, 0, 0, 2].item() == 0.0
     assert torch.isclose(weights.sum(dim=-1), torch.ones(B, H, T)).all()
 
+@pytest.mark.parametrize("m, n, shift", [(5, 2, 5), (2, 5, 9), (0, 0, 17), (37, 8, 1024)])
+def test_module_11_rope_relative_distance(m, n, shift):
+    """The 2D RoPE exercise uses one radian per position."""
+    rng = torch.Generator().manual_seed(42)
+    q, k = torch.randn(2, 8, 2, generator=rng, dtype=torch.float64)
+
+    def rotate(x, position):
+        c, s = math.cos(position), math.sin(position)
+        return x @ x.new_tensor([[c, s], [-s, c]])
+
+    # Expanding the two rotations leaves only the signed offset m - n.
+    expected = (q * k).sum(-1) * math.cos(m - n)
+    expected += (q[:, 0] * k[:, 1] - q[:, 1] * k[:, 0]) * math.sin(m - n)
+    for offset in (0, shift):
+        query, key = rotate(q, m + offset), rotate(k, n + offset)
+        torch.testing.assert_close((query * key).sum(-1), expected)
+
+        # A second, zero key makes each two-way attention weight observable.
+        keys = torch.stack((key, torch.zeros_like(key)), dim=1)
+        _, weights = mod11.scaled_dot_product_attention_scratch(query[:, None, :], keys, keys)
+        torch.testing.assert_close(weights[:, 0, 0], torch.sigmoid(expected / math.sqrt(2)))
+
 # -------------------------------------------------------------
 # Module 12: Building GPT (nanoGPT) Training & Loss Convergence
 # -------------------------------------------------------------
